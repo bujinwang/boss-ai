@@ -1,0 +1,16 @@
+.git
+.gitignore
+.github
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+var
+.env
+.env.*
+!.env.example
+!.env.production.example
+*.log
+*.tsbuildinfo
+.DS_Store

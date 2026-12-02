@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bossai}
+      POSTGRES_USER: ${POSTGRES_USER:-bossai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (use --env-file .env.production)}
+    volumes:
+      - bossai-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # Bind to loopback only: a TLS reverse proxy on the host must front this.
+    ports:
+      - '127.0.0.1:${APP_PORT:-3000}:3000'
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      COOKIE_SECURE: 'true'
+      TRUST_PROXY: '1'
+    volumes:
+      - bossai-uploads:/app/var/uploads
+
+volumes:
+  bossai-db:
+  bossai-uploads:

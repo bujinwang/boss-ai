@@ -1,167 +1,217 @@
 # 掌柜 AI（BossAI）
 
-[![CI](https://github.com/bujinwang/boss-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/bujinwang/boss-ai/actions/workflows/ci.yml)
+A multi-tenant, voice-first operations platform for independent restaurants and bubble-tea
+shops in Alberta, Canada. Owners ask a question in plain Chinese or English; 掌柜 AI reads the
+store's real data through audited tools, answers with concrete numbers, and prepares
+confirmable actions for anything that touches money, schedules, or staff.
 
-面向**加拿大餐饮小老板**（餐厅 / 奶茶店）的**移动优先、语音优先** AI 管店 App 演示原型。
-老板不学软件、不填表格——**说一句话，活就干完**。
+This repository is the production application — not a mock-up. It runs a Fastify API, Postgres
+database, server-owned sessions, tenant-scoped authorization, real integrations, and a React
+web client. AI responses come from the Anthropic API with server-side tool use; no results are
+scripted.
 
-- 覆盖 3 家门店（埃德蒙顿）的多店经营、老板 / 店长 / 员工三态角色
-- 5 大痛点闭环：排班合规、进货浪费、收银对账、工资税务、经营复盘
-- 奶茶店进货四步闭环：清点 → 订货 → 收货 → 付款
-- 全部本地 mock 数据 + 脚本化 AI，**无后端、无 API Key、离线可跑**
+## What it does
 
-<p align="center">
-  <img src="docs/screenshot-today.png" width="440" alt="首页 Today" />
-  <img src="docs/screenshot-demo.png" width="440" alt="掌柜在听 · AI 对话" />
-</p>
+**Owner / manager**
+- Dashboard: revenue, expenses, labor, net margin, daily trend, per-store comparison, alerts.
+- Scheduling: weekly shifts, staff records, availability, certification and Alberta
+  employment-standard checks, schedule generation, publishing, swap approvals, time entries.
+- Inventory & procurement: SKU catalogue, physical counts with variances, low-stock and expiry
+  alerts, demand forecasts, suppliers, purchase orders, receiving with variance, payables.
+- Reconciliation: import POS / delivery-platform sales, compare expected vs received, classify
+  platform fees vs recording errors, correct variances, close the day with counted cash.
+- Insights: real revenue/cost/labor data with missing-data warnings, not invented numbers.
+- Payroll & tax: run payroll from time entries or published shifts, CPP/EI/federal/Alberta tax
+  estimates with versioned rates, CRA remittance reminders.
+- Stores, team, roles, invitations, billing, integrations.
 
-> 这是一个用于投资人 / 真实老板现场演示的高保真原型，不接真实 POS、CRA、OCR 或支付。
+**Staff**
+- My shifts, clock in/out, assigned tasks, store chat, own payroll line.
 
----
+**AI assistant**
+- Server-side Claude with tools scoped to the caller's organization and permitted stores.
+- Read tools for business overview, stock, shifts, replacements, reconciliation, payables,
+  payroll, tasks, chat.
+- Every mutation is proposed first (`ai_proposals`, 30-minute expiry) and only executed after an
+  explicit confirmation; execution is transactional and audit-logged.
+- Daily per-user quota, route rate limits, 503 (not a fake answer) when the API key is absent.
 
-## 快速开始
+## Architecture
+
+```
+apps/web        React 18 + Vite + TypeScript + Tailwind + TanStack Query
+apps/api        Fastify 5 + Drizzle ORM + Postgres + Zod
+packages/shared Money, contracts, scheduling, forecasting, reconciliation, payroll rules
+```
+
+- The API serves the built web client from `apps/web/dist` in production, so the app and API are
+  same-origin and session cookies are first-party.
+- Postgres is the system of record. Every business row carries `organization_id`; every
+  store-scoped route validates access before reading or writing.
+- Sessions are opaque random tokens stored as SHA-256 hashes in `sessions`; the cookie is
+  `HttpOnly`, `SameSite=Lax`, and `Secure` in production.
+- Passwords use Argon2id. Login lockout after repeated failures. Password reset revokes all
+  sessions.
+- Non-GET API requests require `x-requested-with: XMLHttpRequest`; Origin is checked against
+  `APP_URL`. Provider webhooks use signature verification over the raw request body instead.
+- Integration tokens are encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`).
+- All mutations write an `audit_logs` row; request IDs are returned on errors and logged.
+
+## Quick start (local)
+
+Prerequisites: Node 22+, npm 11+, Postgres 14+.
 
 ```bash
+# 1. Install
 npm install
+
+# 2. Configure
+cp .env.example .env
+# generate secrets:
+#   openssl rand -base64 48   -> SESSION_SECRET
+#   openssl rand -base64 32   -> ENCRYPTION_KEY
+# set DATABASE_URL to your Postgres database
+
+# 3. Create the database (example)
+createdb bossai_dev
+
+# 4. Migrate
+npm run db:migrate
+
+# 5. Optional local owner bootstrap (no demo business data)
+SEED_EMAIL=owner@example.com SEED_PASSWORD='ChangeMe-At-Least-12-Characters1' npm run db:seed
+
+# 6. Run web + API
 npm run dev
 ```
 
-打开终端提示的地址（默认 http://localhost:5173）。桌面浏览器会居中显示 390 × 844 的 iPhone 画布；手机浏览器直接全屏运行。
+- Web: http://localhost:5173
+- API: http://localhost:3100 (configurable via `PORT`; Vite proxies `/api`)
 
-生产构建：
+Register a new owner account in the UI, or use the seeded account. The first registration creates
+the organization and its first store.
+
+### Environment
+
+See `.env.example`. Required in production: `DATABASE_URL`, `SESSION_SECRET` (32+ chars),
+`ENCRYPTION_KEY` (base64 32 bytes), `APP_URL`, `COOKIE_SECURE=true`. Optional integrations are
+enabled only when their credentials are present; endpoints return `503 NOT_CONFIGURED` otherwise.
+
+## Tests
 
 ```bash
-npm run build
-npm run preview
+npm test              # shared business rules + API integration suite
+npm run typecheck     # all workspaces
+npm run build         # API bundle + web bundle
 ```
 
-环境要求：Node 18+（开发使用 Node 24 验证），现代浏览器。语音输入使用 Web Speech API；不支持时自动回退到快捷指令与文字输入，**演示不受影响**。
+The API suite needs a Postgres database. It uses `TEST_DATABASE_URL` (default
+`postgres://localhost:5432/bossai_test`) and runs migrations automatically. Tests cover tenant
+isolation, RBAC, CSRF, auth flows, scheduling conflicts, procurement receiving, reconciliation,
+payroll, files, webhooks, and AI proposal execution.
 
----
+CI (GitHub Actions) starts Postgres 16, then runs typecheck, tests, and build.
 
-## 演示脚本（照着点）
+## Production deployment
 
-### A. 一键演示（最稳，15 秒）
+### Docker Compose
 
-1. 首页点橙色大按钮 **「▶ 一键演示全部 5 大痛点」**。
-2. 掌柜面板自动依次执行：排班冲突 → 进货备货 → 收银对账 → 工资税务 → 经营复盘，每条都有 AI 思考过程、人话结论和结果卡片。
-3. 结束后可继续点卡片上的「确认执行 / 生成采购单 / 一键校正」等下一步动作，体验二次确认与操作时间线。
+```bash
+cp .env.production.example .env.production
+# fill secrets and integration credentials
+# POSTGRES_PASSWORD and DATABASE_URL must contain the same password
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+```
 
-### B. 5 大痛点逐条演示
+The container runs pending Drizzle migrations before starting the server. Uploads live in the
+`bossai-uploads` volume; Postgres data in `bossai-db`. Put a TLS-terminating reverse proxy
+(Caddy / nginx / a platform load balancer) in front and set `APP_URL` to the public HTTPS origin.
+`TRUST_PROXY=true` is already set in the compose file.
 
-| # | 操作 | 预期结果 |
+### Operations
+
+- Health: `GET /api/health`; readiness (DB): `GET /api/ready`.
+- Migrations: `npm run db:migrate` (dev) / automatic in the container. Always back up before a
+  schema-changing deploy.
+- Backups: use `pg_dump` on a schedule and retain the uploads volume.
+- Logs: structured JSON via Pino; set `LOG_LEVEL`. Request IDs are included in error responses.
+- Uploads: local disk by default (`UPLOAD_DIR`); mount a persistent volume. For multi-instance
+  deployments, replace the storage adapter with S3-compatible object storage.
+
+## Integrations
+
+| Integration | What works now | Credentials |
 |---|---|---|
-| 1 | 首页痛点卡「排班冲突 + 劳工合规」或说「小陈请假了谁来顶」 | 候选人对比表（证书 / 工时 / 合规结论）→ 批准换班 → 通知两人 |
-| 2 | 痛点卡「进货与库存浪费」或说「明天珍珠备多少」 | 珍珠 +8kg / 杯盖 +500 / 草莓不补，带周末 + 低温因子 → 生成采购单 |
-| 3 | 痛点卡「每日收银对账」或说「今天收的钱对得上吗」 | 应收 C$3,240.50 → 实到 C$3,114.43 → 差额 C$42 归因到小票 #1042 录错，一键校正 |
-| 4 | 痛点卡「工资与税务合规」或说「这个月要交多少税」 | CPP / EI / 所得税明细，12月15日 CRA 倒计时，设置提醒 |
-| 5 | 痛点卡「经营数据看不懂」或说「这周我赚了多少」 | 一句话结论 + 营收/净利/净利率 + 茶叶成本异常预警 |
+| Anthropic | AI assistant, tool use, proposals | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default `claude-opus-5-5`) |
+| Square | OAuth connect, payment sync → daily sales, webhook signature verification | `SQUARE_CLIENT_ID`, `SQUARE_CLIENT_SECRET`, `SQUARE_ENVIRONMENT`, `SQUARE_WEBHOOK_SIGNATURE_KEY` |
+| Stripe | Checkout + billing portal, subscription webhooks, plan state | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID_MONTHLY`, `STRIPE_PRICE_ID_ANNUAL` |
+| Resend | Verification, password reset, invitations | `RESEND_API_KEY`, `EMAIL_FROM` |
+| CSV | Import POS / delivery-platform settlements manually | no credentials |
 
-### C. 进货四步闭环
+Square OAuth redirect URI to register:
+`${APP_URL}/api/v1/integrations/square/callback`.
+Stripe webhook endpoint: `${APP_URL}/api/v1/integrations/stripe/webhook`.
 
-1. 底部 Tab 进「进货」，或说「走一遍今天的进货流程」。
-2. 点「开始清点」→ 依次点亮 **清点 → 订货 → 收货 → 付款**。
-3. 每步都有对应结果：临期 FIFO / 采购单 / OCR 送货单差异 / 应付账款与早付折扣。
-4. 第 4 步可「安排 EFT 付款」，先弹二次确认，确认后应付状态更新。
+Uber Eats / SkipTheDishes / DoorDash do not offer open public APIs without partner agreements;
+the product supports CSV/manual settlement import and the `daily_sales` model so a partner
+connector can be added without changing the product surface.
 
-### D. 多店
+## Business rules and boundaries
 
-- 首页顶部下拉切换「全部门店 / 市中心店 / 西茂店 / 南门店」，各页数据联动。
-- 「我的店」页看跨店对比：南门店损耗率 6.8% 被 AI 点名；集中采购省 C$48；跨店人员调配建议。
-- 说「三家店昨天怎么样」直达跨店对比结果。
+- **Scheduling**: Alberta defaults are 8h daily / 44h weekly overtime thresholds, 8h rest between
+  shifts, food-handler certification, and a 60h weekly safety cap. Every store can override its
+  rules. This is operational tooling, not legal advice.
+- **Payroll/tax**: CPP, EI, federal and Alberta brackets are versioned in
+  `packages/shared/src/payroll.ts`. The app flags provisional rate years and per-line warnings.
+  It does **not** file with CRA and must not be treated as a payroll service of record.
+- **AI**: read tools are tenant-scoped; write actions are proposals. The assistant cannot execute
+  a mutation without a confirmation endpoint call. No data leaves the server except the model
+  request to Anthropic.
+- **Receipt OCR**: not implemented yet; receiving supports manual/API entry and file attachment.
+  A vision-based extraction endpoint can be layered onto the existing `files` table.
+- **Accounting**: cost/margin uses recorded sales, expenses, and payroll runs. Missing labor or
+  expense data is surfaced as an alert rather than being estimated silently.
 
-### E. 员工版与角色切换
-
-1. 「我的」页把角色切到 **员工**，自动进入员工版（班次 / 任务 / 沟通 / 工资单）。
-2. 「打卡 / 换班」：打卡（含防代打提示）→ 提交换班申请 → 二次确认 → 审批时间线。
-3. 回到老板 / 店长角色后，排班页会显示周六「已顶班」（若已批准）或「待顶班」。
-4. 店长视角只看市中心店并保留审批权；老板视角看全部门店。
-
----
-
-## 页面与能力
-
-**老板端（8 页）**
-
-| 页面 | 路由 | 核心内容 |
-|---|---|---|
-| 首页 Today | `/` | 门店切换、跨店关键指标、主动提醒、5 大痛点演示卡、一键演示、操作时间线 |
-| 排班 Schedule | `/schedule` | 周日历、冲突高亮、换班入口、阿省合规提示 |
-| 进货 Procurement | `/procurement` | 四步 Stepper、库存预警、采购单、OCR 收货、应付与 EFT |
-| 收银 Reconciliation | `/cash` | 平台到账、应收 vs 实到、逐笔差额解释、日结 |
-| 经营 Insights | `/insights` | 营收趋势、成本结构、异常预警、分店对比 |
-| 税务 Tax & Payroll | `/tax` | 工时与代扣、CRA 倒计时、GST/HST、T4 草稿 |
-| 门店 Stores | `/stores` | 三店列表与对比、集中采购、跨店调配、店长日报 |
-| 我的 Profile | `/profile` | 老板 / 店长 / 员工切换、订阅、通知、演示工具 |
-
-**员工端（5 页）**：我的班次 `/staff/shifts`、打卡换班 `/staff/clock`、今日任务 `/staff/tasks`、团队沟通 `/staff/chat`、工资单 `/staff/payroll`。
-
----
-
-## 技术栈
-
-- **Vite + React 18 + TypeScript**
-- **Tailwind CSS** + `src/styles/tokens.css` 设计 token
-- **lucide-react** 图标（内联 SVG，离线可用）
-- **react-router-dom** 路由
-- **Zustand** 状态管理（`persist` 持久化角色、门店、操作时间线、审批/付款/任务状态到 localStorage）
-- **Web Speech API**（`SpeechRecognition`）真实语音输入，失败回退快捷指令
-- **本地 mock 数据**，无后端、无外部 API Key
+## Repository layout
 
 ```
-src/
-  ai/            engine.ts（入口 + LLM 预留）、flows.ts（12 条脚本化流程）、prompts.ts（意图路由）
-  components/    PhoneShell、TabBar、MicPanel、ConfirmSheet、ResultCards、AiParts、Stepper、ui
-  data/          mock.ts（3 店 / 19 名员工 / 15 个 SKU / 班表 / 应付 / 对账 / 周报 / 税务 / 群聊 / 任务）
-  screens/       today / schedule / procurement / cash / insights / tax / stores / profile / staff
-  store/         useAppStore.ts
-  styles/        tokens.css
-  types.ts       数据模型 + ResultCard 协议
+apps/api/src
+  auth/            sessions, Argon2id, CSRF, auth routes, tokens
+  db/              Drizzle schema, client
+  modules/         orgs, staff, schedule, timeclock, inventory, suppliers, procurement,
+                   sales, reconciliation, expenses, insights, tasks, chat, payroll,
+                   files, integrations, billing, assistant
+  services/        email, audit, assistant tools, Square, Stripe
+  lib/             errors, crypto, dates, logger, config
+apps/web/src
+  auth/            session hooks
+  components/      app shell, assistant drawer, design system
+  screens/         auth, dashboard, schedule, procurement, cash, insights, payroll,
+                   stores, settings, staff
+packages/shared    contracts, money, scheduling, forecast, reconciliation, payroll
+apps/api/drizzle   generated SQL migrations (committed) + Drizzle journal
 ```
 
-### AI 抽象层与接真实 LLM
+## Known limitations / next steps
 
-`src/ai/engine.ts` 暴露唯一的 `runFlow(command, storeId, onThinking)`：
-
-1. 当前：`matchFlow()` 用关键词把中文指令路由到 12 条脚本化 flow，`buildFlow()` 返回结构化 `FlowResult`（人话结论 + 卡片 + 可执行动作）。
-2. 接 LLM 时：把意图匹配替换为 function-calling，让模型选择 flow / 填参数；`FlowResult` 卡片协议与 UI 完全不变。
-3. 涉及付款、群发、改班表的动作统一走 `FlowAction.kind === 'confirm'` → 预览 → 确认后才执行。
-
-没有引入任何 API Key，也不在构建时访问网络。
-
----
-
-## Mock 数据与边界
-
-- 背景：埃德蒙顿（Alberta），金额全部 CAD（`C$1,240.50`），日期中文习惯。
-- 门店：市中心店 / 西茂店 / 南门店；员工含食品处理证、可用时间、周工时；SKU 含安全库存、单价、临期日。
-- 供应商：Sysco Edmonton、茶农茶业、鲜果直供、佳美包材；含 Net-30 到期日与早付折扣。
-- 税务：CPP 5.95% / EI 1.66% / 所得税预估，CRA 月度汇缴 12月15日、GST/HST 季度 1月31日——均为**演示估算**。
-- 第一版不接真实 POS / 外卖平台 / CRA / OCR / 支付；OCR 收货为模拟比对。
-- 不做登录注册，用角色切换模拟身份；订阅显示 Pro C$79/店/月，不发起真实扣款。
-- 语音识别依赖浏览器能力，Chrome / Edge 体验最佳；不可用时快捷指令等价。
-
----
-
-## 验收对照
-
-| 验收项 | 状态 |
-|---|---|
-| `npm install && npm run dev` 一条命令运行，无 API Key | ✅ |
-| 390×844 手机视觉；桌面居中手机壳 | ✅ |
-| 5 大痛点：语音/芯片 → 思考态 → 结果卡 → 下一步动作 | ✅ |
-| 麦克风面板、6 条快捷指令、一键演示 | ✅ |
-| 进货四步 Stepper 逐步点亮并出结果 | ✅ |
-| 多店切换联动 + 「全部门店」跨店对比 | ✅ |
-| 员工版角色切换；换班申请 → 审批 → 通知 | ✅ |
-| 语气：人话、具体数字、敢指出问题 | ✅ |
-| 按钮有反馈、无死链；CAD 金额；中文文案 | ✅ |
-| README 启动方式 / 演示脚本 / mock 边界 | ✅ |
-
----
-
-## 已知限制
-
-- 语音识别在 Firefox / Safari 上行为不一致，演示请用 Chrome 或直接点快捷指令。
-- 刷新后保留演示状态（localStorage）；「我的 → 重置演示数据」可恢复初始状态。
-- 所有 AI 结论由脚本根据 mock 数据生成，不构成真实财务、税务或劳工法建议。
+- Square payment sync groups by UTC day; exact local-day attribution for late-evening payments
+  should use the store timezone.
+- Delivery-platform APIs require partner credentials; only CSV/manual import is available now.
+- No receipt OCR yet; no direct CRA filing; payroll is an estimate with versioned rates.
+- Tax reminders are stored and shown in-app; there is no background worker sending scheduled
+  email/SMS digests yet. Add a job runner before relying on reminders for compliance.
+- Payroll computes gross as hours × hourly wage and surfaces overtime in scheduling warnings, but
+  it does not automatically add Alberta overtime premiums (1.5× after 8h/day or 44h/week).
+  Confirm premiums with an accountant before remitting.
+- Email delivery is disabled (logged) unless Resend is configured; production should configure it
+  so verification and invitations are delivered.
+- Authentication is email + password with server sessions. MFA/SSO, self-serve data export, and
+  account deletion workflows are not implemented yet; complete a privacy review (PIPEDA) before
+  onboarding real customer data.
+- Square and Stripe network flows are implemented but were not exercised against live sandbox
+  credentials in this repository; run a sandbox integration pass before production.
+- Single-region deployment; uploads are local disk. For horizontal scaling, move uploads to
+  object storage and run multiple app replicas behind a shared Postgres. The in-memory rate
+  limiter should then move to a shared store.
+- No automated browser E2E suite in CI yet; API integration tests and production builds are
+  automated. Add Playwright coverage for the critical money/schedule flows before scaling the team.
