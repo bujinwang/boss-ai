@@ -8,6 +8,7 @@ import { config } from '../config';
 import { db } from '../db/client';
 import { dailySales, integrations } from '../db/schema';
 import { decryptSecret, encryptSecret, timingSafeStringEqual } from '../lib/crypto';
+import { dateInZone } from '../lib/dates';
 import { Errors, parseInput } from '../lib/errors';
 import { recordAudit } from '../services/audit';
 import {
@@ -253,7 +254,7 @@ export async function registerIntegrationRoutes(app: FastifyInstance): Promise<v
   app.post('/integrations/square/sync', async (request) => {
     const auth = requireRole(request, ['owner', 'manager']);
     const input = parseInput(SyncSchema, request.body);
-    assertStoreAccess(auth, input.storeId);
+    const store = assertStoreAccess(auth, input.storeId);
 
     if (!config.squareEnabled) throw Errors.notConfigured('Square 集成');
 
@@ -293,6 +294,7 @@ export async function registerIntegrationRoutes(app: FastifyInstance): Promise<v
         locationId,
         from: input.from,
         to: input.to,
+        timezone: store.timezone,
       });
 
       const rows = payments.map((payment) => {
@@ -301,7 +303,7 @@ export async function registerIntegrationRoutes(app: FastifyInstance): Promise<v
         const createdAt = payment.created_at ? new Date(payment.created_at) : new Date();
         const date = Number.isNaN(createdAt.getTime())
           ? input.from
-          : createdAt.toISOString().slice(0, 10);
+          : dateInZone(createdAt, store.timezone);
         return {
           organizationId: auth.activeOrg.organizationId,
           storeId: input.storeId,

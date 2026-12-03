@@ -208,6 +208,14 @@ export function StaffPayrollPage() {
                 <Stat label="实发" value={formatCad(line.netCents)} tone="success" />
               </div>
 
+              {line.overtimeHours > 0 ? (
+                <div className="mt-2 rounded-[11px] bg-[#FEF4E4] px-3 py-2 text-[12px] leading-5 text-[#7A4E00]">
+                  其中加班 {formatHours(line.overtimeHours)}（正常工时{' '}
+                  {formatHours(line.regularHours)}），已按 1.5× 计入应发，加班补贴{' '}
+                  {formatCad(line.overtimePremiumCents)}。
+                </div>
+              ) : null}
+
               <div className="mt-3 rounded-[12px] bg-[#FBFAF8] p-3">
                 <div className="mb-1.5 text-[12px] font-semibold text-ink">代扣明细</div>
                 <dl className="grid grid-cols-1 gap-x-5 gap-y-1 text-[12px] sm:grid-cols-2">

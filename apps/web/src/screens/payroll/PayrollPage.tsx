@@ -541,7 +541,16 @@ export function PayrollPage() {
                         key: 'hours',
                         header: '工时',
                         align: 'right',
-                        render: (line) => formatHours(line.hours),
+                        render: (line) => (
+                          <div className="flex flex-col items-end gap-0.5">
+                            <span>{formatHours(line.hours)}</span>
+                            {line.overtimeHours > 0 ? (
+                              <span className="text-[11px] text-[#7A4E00]">
+                                加班 {formatHours(line.overtimeHours)}
+                              </span>
+                            ) : null}
+                          </div>
+                        ),
                       },
                       {
                         key: 'gross',

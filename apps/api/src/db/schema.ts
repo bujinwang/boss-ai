@@ -671,6 +671,9 @@ export const payrollLines = pgTable(
       .notNull()
       .references(() => staff.id, { onDelete: 'cascade' }),
     hours: doublePrecision('hours').notNull(),
+    regularHours: doublePrecision('regular_hours').notNull().default(0),
+    overtimeHours: doublePrecision('overtime_hours').notNull().default(0),
+    overtimePremiumCents: integer('overtime_premium_cents').notNull().default(0),
     grossCents: integer('gross_cents').notNull(),
     cppCents: integer('cpp_cents').notNull(),
     eiCents: integer('ei_cents').notNull(),

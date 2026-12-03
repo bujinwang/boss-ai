@@ -7,6 +7,8 @@
  * configured year has not been confirmed.
  */
 
+import { ALBERTA_DEFAULT_POLICY, mondayOf } from './scheduling';
+
 export interface TaxBracket {
   upToCents: number | null;
   rate: number;
@@ -98,6 +100,128 @@ export function resolveRates(year: number): PayrollRateSet {
 
 function roundCents(value: number): number {
   return Math.round(value);
+}
+
+function roundHours(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export interface DayHours {
+  /** Local calendar date (`YYYY-MM-DD`) in the store's timezone. */
+  date: string;
+  hours: number;
+}
+
+export interface OvertimePolicy {
+  dailyOvertimeHours: number;
+  weeklyOvertimeHours: number;
+  /** Alberta's Employment Standards Code minimum is 1.5×. */
+  multiplier: number;
+}
+
+export const DEFAULT_OVERTIME_POLICY: OvertimePolicy = {
+  dailyOvertimeHours: ALBERTA_DEFAULT_POLICY.dailyOvertimeHours,
+  weeklyOvertimeHours: ALBERTA_DEFAULT_POLICY.weeklyOvertimeHours,
+  multiplier: 1.5,
+};
+
+export interface HourlyPayBreakdown {
+  totalHours: number;
+  regularHours: number;
+  overtimeHours: number;
+  /** Sum of hours over the daily threshold, before the weekly comparison. */
+  dailyOvertimeHours: number;
+  /** Sum of hours over the weekly threshold, before the daily comparison. */
+  weeklyOvertimeHours: number;
+  regularPayCents: number;
+  overtimePayCents: number;
+  /** The 0.5× premium portion included in `overtimePayCents`. */
+  overtimePremiumCents: number;
+  grossCents: number;
+  warnings: string[];
+}
+
+/**
+ * Convert per-day hours into regular and overtime pay.
+ *
+ * Alberta pays overtime for hours over 8 in a day or 44 in a work week,
+ * whichever is greater. Both are calculated per Monday–Sunday work week so
+ * daily overtime is not paid twice as weekly overtime.
+ */
+export function calculateHourlyPay(
+  days: DayHours[],
+  hourlyWageCents: number,
+  policy: OvertimePolicy = DEFAULT_OVERTIME_POLICY,
+): HourlyPayBreakdown {
+  if (!Number.isFinite(hourlyWageCents) || hourlyWageCents < 0) {
+    throw new Error('Invalid hourly wage');
+  }
+  if (
+    !Number.isFinite(policy.dailyOvertimeHours) ||
+    !Number.isFinite(policy.weeklyOvertimeHours) ||
+    policy.dailyOvertimeHours <= 0 ||
+    policy.weeklyOvertimeHours <= 0
+  ) {
+    throw new Error('Invalid overtime thresholds');
+  }
+  if (!Number.isFinite(policy.multiplier) || policy.multiplier < 1) {
+    throw new Error('Invalid overtime multiplier');
+  }
+
+  const byDate = new Map<string, number>();
+  for (const day of days) {
+    if (!day.date || !Number.isFinite(day.hours) || day.hours <= 0) continue;
+    byDate.set(day.date, (byDate.get(day.date) ?? 0) + day.hours);
+  }
+
+  const weekHours = new Map<string, number>();
+  const weekDailyOvertime = new Map<string, number>();
+  let totalHours = 0;
+
+  for (const [date, hours] of byDate) {
+    totalHours += hours;
+    const week = mondayOf(date);
+    weekHours.set(week, (weekHours.get(week) ?? 0) + hours);
+    weekDailyOvertime.set(
+      week,
+      (weekDailyOvertime.get(week) ?? 0) + Math.max(0, hours - policy.dailyOvertimeHours),
+    );
+  }
+
+  let overtimeHours = 0;
+  let dailyOvertimeTotal = 0;
+  let weeklyOvertimeTotal = 0;
+  for (const [week, hours] of weekHours) {
+    const daily = weekDailyOvertime.get(week) ?? 0;
+    const weekly = Math.max(0, hours - policy.weeklyOvertimeHours);
+    dailyOvertimeTotal += daily;
+    weeklyOvertimeTotal += weekly;
+    overtimeHours += Math.max(daily, weekly);
+  }
+  overtimeHours = Math.min(overtimeHours, totalHours);
+
+  const regularHours = Math.max(0, totalHours - overtimeHours);
+  const regularPayCents = roundCents(regularHours * hourlyWageCents);
+  const overtimePayCents = roundCents(overtimeHours * hourlyWageCents * policy.multiplier);
+  const warnings: string[] = [];
+  if (overtimeHours > 0) {
+    warnings.push(
+      `含 ${roundHours(overtimeHours).toFixed(2)} 小时加班（超过 ${policy.dailyOvertimeHours}h/日 或 ${policy.weeklyOvertimeHours}h/周），已按 ${policy.multiplier}× 计入应发。`,
+    );
+  }
+
+  return {
+    totalHours: roundHours(totalHours),
+    regularHours: roundHours(regularHours),
+    overtimeHours: roundHours(overtimeHours),
+    dailyOvertimeHours: roundHours(dailyOvertimeTotal),
+    weeklyOvertimeHours: roundHours(weeklyOvertimeTotal),
+    regularPayCents,
+    overtimePayCents,
+    overtimePremiumCents: roundCents(overtimeHours * hourlyWageCents * (policy.multiplier - 1)),
+    grossCents: regularPayCents + overtimePayCents,
+    warnings,
+  };
 }
 
 export function progressiveTaxCents(taxableCents: number, brackets: TaxBracket[]): number {

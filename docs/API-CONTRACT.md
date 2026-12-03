@@ -109,7 +109,7 @@ Base URL: `/api/v1`. All responses are JSON. Errors use:
 
 ## Payroll — `modules/payroll.ts` → `registerPayrollRoutes`
 
-- `POST /stores/:storeId/payroll/runs` — owner/manager. `CreatePayrollRunSchema.omit({storeId:true})`. Hours from time entries in period (fallback: published shifts × hours). Gross = hours × staff.hourlyWageCents. YTD CPP/EI from prior payroll lines for the year. Use `calculatePayrollRun`. Persist run + lines; status `draft`; totals. → `{ payrollRun }` 201.
+- `POST /stores/:storeId/payroll/runs` — owner/manager. `CreatePayrollRunSchema.omit({storeId:true})`. Hours from time entries (split at local midnights; fallback: published shifts) using the store timezone. Gross = regular hours × wage + overtime hours × wage × 1.5, where overtime is the greater of over-8h/day and over-44h/week per Monday–Sunday week; thresholds come from `schedule_rules` (Alberta defaults 8/44). YTD CPP/EI from prior payroll lines for the year. Use `calculateHourlyPay` + `calculatePayrollRun`. Persist run + lines (`regularHours`, `overtimeHours`, `overtimePremiumCents`); status `draft`; totals. → `{ payrollRun }` 201.
 - `GET /stores/:storeId/payroll/runs?year` → `{ payrollRuns }`.
 - `GET /payroll/runs/:runId` → `{ payrollRun }`.
 - `POST /payroll/runs/:runId/approve` — owner only → `{ payrollRun }`.
@@ -124,7 +124,7 @@ Base URL: `/api/v1`. All responses are JSON. Errors use:
 - `GET /integrations` → `{ integrations }` (one entry per provider/store, no secrets).
 - `GET /integrations/square/connect?storeId` — owner/manager. 503 when `SQUARE_CLIENT_ID/SECRET` missing. Creates signed `state` (AES-GCM with expiry), redirects to Square OAuth.
 - `GET /integrations/square/callback?code&state` — validates state, exchanges code, encrypts tokens with `encryptSecret`, upserts `integrations`, redirects to `${APP_URL}/settings/integrations?square=connected`.
-- `POST /integrations/square/sync` — owner/manager, body `{ storeId, from, to }`. Fetch Square payments/orders, upsert daily_sales. 503 without credentials. → `{ imported }`.
+- `POST /integrations/square/sync` — owner/manager, body `{ storeId, from, to }`. Fetch Square payments for the store-local date window (`from`/`to` are local dates converted to UTC instants), attribute each payment to its store-local day, upsert daily_sales. 503 without credentials. → `{ imported }`.
 - `POST /integrations/square/webhook` — verify `x-square-hmacsha256-signature`, 200.
 - `GET /billing` — owner → `BillingStatusSchema`.
 - `POST /billing/checkout` — owner, `CreateCheckoutSchema`; Stripe Checkout Session (price ids from config), upsert customer id → `{ url }`; 503 if not configured.

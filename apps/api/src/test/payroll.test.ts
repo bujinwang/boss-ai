@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
+import { eq } from 'drizzle-orm';
 import { db } from '../db/client';
 import { createSession } from '../auth/session';
-import { memberships, shifts, staff, timeEntries, users } from '../db/schema';
+import { memberships, scheduleRules, shifts, staff, timeEntries, users } from '../db/schema';
 import {
   authHeaders,
   createTestApp,
@@ -247,6 +248,124 @@ describe('payroll runs and tax', () => {
     expect(staffList.json().payrollRuns).toHaveLength(1);
     expect(staffList.json().payrollRuns[0].lines).toHaveLength(1);
     expect(staffList.json().payrollRuns[0].totals.grossCents).toBe(16_000);
+  });
+
+  it('applies Alberta overtime premiums and store thresholds', async () => {
+    const member = await insertStaff(session, session.storeId, '加班员工', 2_000);
+    // 09:00Z–19:00Z is 03:00–13:00 in Edmonton (MDT), i.e. 10 local hours.
+    await insertTimeEntry(
+      session,
+      session.storeId,
+      member.id,
+      '2025-06-02T09:00:00.000Z',
+      '2025-06-02T19:00:00.000Z',
+    );
+    await insertTimeEntry(
+      session,
+      session.storeId,
+      member.id,
+      '2025-06-03T09:00:00.000Z',
+      '2025-06-03T19:00:00.000Z',
+    );
+
+    const first = await post(
+      app,
+      `/api/v1/stores/${session.storeId}/payroll/runs`,
+      session,
+      {
+        periodStart: '2025-06-01',
+        periodEnd: '2025-06-15',
+        taxYear: 2025,
+        payPeriodsPerYear: 26,
+      },
+    );
+    expect(first.statusCode).toBe(201);
+    const line = first.json().payrollRun.lines[0];
+    expect(line.hours).toBe(20);
+    expect(line.regularHours).toBe(16);
+    expect(line.overtimeHours).toBe(4);
+    expect(line.overtimePremiumCents).toBe(4_000);
+    expect(line.grossCents).toBe(44_000);
+    expect(line.warnings.some((warning: string) => warning.includes('加班'))).toBe(true);
+
+    // A store can raise its daily threshold; 10h days then stop being overtime.
+    await db
+      .update(scheduleRules)
+      .set({ dailyOvertimeHours: 10 })
+      .where(eq(scheduleRules.storeId, session.storeId));
+    await insertTimeEntry(
+      session,
+      session.storeId,
+      member.id,
+      '2025-06-16T09:00:00.000Z',
+      '2025-06-16T19:00:00.000Z',
+    );
+    await insertTimeEntry(
+      session,
+      session.storeId,
+      member.id,
+      '2025-06-17T09:00:00.000Z',
+      '2025-06-17T19:00:00.000Z',
+    );
+
+    const second = await post(
+      app,
+      `/api/v1/stores/${session.storeId}/payroll/runs`,
+      session,
+      {
+        periodStart: '2025-06-16',
+        periodEnd: '2025-06-30',
+        taxYear: 2025,
+        payPeriodsPerYear: 26,
+      },
+    );
+    expect(second.statusCode).toBe(201);
+    const secondLine = second.json().payrollRun.lines[0];
+    expect(secondLine.hours).toBe(20);
+    expect(secondLine.overtimeHours).toBe(0);
+    expect(secondLine.grossCents).toBe(40_000);
+  });
+
+  it('aggregates every published shift for staff without time entries', async () => {
+    const member = await insertStaff(session, session.storeId, '排班员工', 1_500);
+    await db.insert(shifts).values([
+      {
+        organizationId: session.orgId,
+        storeId: session.storeId,
+        staffId: member.id,
+        date: '2025-06-02',
+        startTime: '09:00',
+        endTime: '17:00',
+        status: 'published',
+      },
+      {
+        organizationId: session.orgId,
+        storeId: session.storeId,
+        staffId: member.id,
+        date: '2025-06-03',
+        startTime: '09:00',
+        endTime: '13:00',
+        status: 'published',
+      },
+    ]);
+
+    const response = await post(
+      app,
+      `/api/v1/stores/${session.storeId}/payroll/runs`,
+      session,
+      {
+        periodStart: '2025-06-01',
+        periodEnd: '2025-06-15',
+        taxYear: 2025,
+        payPeriodsPerYear: 26,
+      },
+    );
+    expect(response.statusCode).toBe(201);
+    const line = response.json().payrollRun.lines[0];
+    expect(line.hours).toBe(12);
+    expect(line.regularHours).toBe(12);
+    expect(line.overtimeHours).toBe(0);
+    expect(line.grossCents).toBe(18_000);
   });
 
   it('rejects runs with no hours and non-owner approval', async () => {

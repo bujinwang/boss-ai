@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { addDays, zonedDateTimeToUtc } from '../lib/dates';
 
 export const SQUARE_SCOPES = ['PAYMENTS_READ', 'ORDERS_READ', 'MERCHANT_PROFILE_READ'] as const;
 const SQUARE_VERSION = '2024-10-17';
@@ -115,14 +116,17 @@ export async function listSquareLocations(accessToken: string): Promise<SquareLo
 
 /**
  * Fetch every payment in the inclusive [from, to] date window.
- * Dates are `YYYY-MM-DD`; the window is interpreted in UTC.
+ * Dates are `YYYY-MM-DD` and refer to the store's IANA timezone; the window is
+ * converted to UTC instants so a late-evening Alberta sale stays on its local
+ * business day.
  */
 export async function listSquarePayments(
   accessToken: string,
-  params: { locationId?: string; from: string; to: string },
+  params: { locationId?: string; from: string; to: string; timezone?: string },
 ): Promise<SquarePayment[]> {
-  const beginTime = `${params.from}T00:00:00Z`;
-  const endTime = new Date(Date.parse(`${params.to}T00:00:00Z`) + 24 * 60 * 60 * 1000).toISOString();
+  const timezone = params.timezone ?? 'America/Edmonton';
+  const beginTime = zonedDateTimeToUtc(params.from, '00:00', timezone).toISOString();
+  const endTime = zonedDateTimeToUtc(addDays(params.to, 1), '00:00', timezone).toISOString();
   const payments: SquarePayment[] = [];
   let cursor: string | undefined;
 

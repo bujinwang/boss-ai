@@ -108,7 +108,8 @@ npm run build         # API bundle + web bundle
 The API suite needs a Postgres database. It uses `TEST_DATABASE_URL` (default
 `postgres://localhost:5432/bossai_test`) and runs migrations automatically. Tests cover tenant
 isolation, RBAC, CSRF, auth flows, scheduling conflicts, procurement receiving, reconciliation,
-payroll, files, webhooks, and AI proposal execution.
+payroll and overtime, store-timezone date attribution, Square payment sync (pagination, local-day
+windows, failure state), files, webhooks, and AI proposal execution.
 
 CI (GitHub Actions) starts Postgres 16, then runs typecheck, tests, and build.
 
@@ -143,7 +144,7 @@ The container runs pending Drizzle migrations before starting the server. Upload
 | Integration | What works now | Credentials |
 |---|---|---|
 | Anthropic | AI assistant, tool use, proposals | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default `claude-opus-5-5`) |
-| Square | OAuth connect, payment sync → daily sales, webhook signature verification | `SQUARE_CLIENT_ID`, `SQUARE_CLIENT_SECRET`, `SQUARE_ENVIRONMENT`, `SQUARE_WEBHOOK_SIGNATURE_KEY` |
+| Square | OAuth connect, payment sync → daily sales in the store's local day, webhook signature verification | `SQUARE_CLIENT_ID`, `SQUARE_CLIENT_SECRET`, `SQUARE_ENVIRONMENT`, `SQUARE_WEBHOOK_SIGNATURE_KEY` |
 | Stripe | Checkout + billing portal, subscription webhooks, plan state | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID_MONTHLY`, `STRIPE_PRICE_ID_ANNUAL` |
 | Resend | Verification, password reset, invitations | `RESEND_API_KEY`, `EMAIL_FROM` |
 | CSV | Import POS / delivery-platform settlements manually | no credentials |
@@ -151,6 +152,11 @@ The container runs pending Drizzle migrations before starting the server. Upload
 Square OAuth redirect URI to register:
 `${APP_URL}/api/v1/integrations/square/callback`.
 Stripe webhook endpoint: `${APP_URL}/api/v1/integrations/stripe/webhook`.
+
+Before production, run the live sandbox pass in
+[`docs/INTEGRATION-SANDBOX.md`](docs/INTEGRATION-SANDBOX.md). Automated tests stub the provider
+network and verify the request/response contract; they do not prove the OAuth redirect, sandbox
+credentials, or provider-side webhook delivery.
 
 Uber Eats / SkipTheDishes / DoorDash do not offer open public APIs without partner agreements;
 the product supports CSV/manual settlement import and the `daily_sales` model so a partner
@@ -162,8 +168,10 @@ connector can be added without changing the product surface.
   shifts, food-handler certification, and a 60h weekly safety cap. Every store can override its
   rules. This is operational tooling, not legal advice.
 - **Payroll/tax**: CPP, EI, federal and Alberta brackets are versioned in
-  `packages/shared/src/payroll.ts`. The app flags provisional rate years and per-line warnings.
-  It does **not** file with CRA and must not be treated as a payroll service of record.
+  `packages/shared/src/payroll.ts`. Hourly pay applies Alberta overtime at 1.5× for hours over
+  each store's daily/weekly thresholds (defaults 8h/day, 44h/week), using the greater of the two
+  per Monday–Sunday work week. The app flags provisional rate years and per-line warnings. It
+  does **not** file with CRA and must not be treated as a payroll service of record.
 - **AI**: read tools are tenant-scoped; write actions are proposals. The assistant cannot execute
   a mutation without a confirmation endpoint call. No data leaves the server except the model
   request to Anthropic.
@@ -194,22 +202,23 @@ apps/api/drizzle   generated SQL migrations (committed) + Drizzle journal
 
 ## Known limitations / next steps
 
-- Square payment sync groups by UTC day; exact local-day attribution for late-evening payments
-  should use the store timezone.
 - Delivery-platform APIs require partner credentials; only CSV/manual import is available now.
 - No receipt OCR yet; no direct CRA filing; payroll is an estimate with versioned rates.
 - Tax reminders are stored and shown in-app; there is no background worker sending scheduled
   email/SMS digests yet. Add a job runner before relying on reminders for compliance.
-- Payroll computes gross as hours × hourly wage and surfaces overtime in scheduling warnings, but
-  it does not automatically add Alberta overtime premiums (1.5× after 8h/day or 44h/week).
-  Confirm premiums with an accountant before remitting.
+- Payroll applies Alberta overtime premiums, but it does not calculate statutory holiday pay,
+  vacation pay, or general holiday premiums. Time entries that span local midnight are split by
+  business day for overtime. Weekly overtime is calculated from hours inside the pay period, so
+  align periods to Monday–Sunday weeks (or review the edges) when a period splits a work week.
+  Confirm the result with an accountant before remitting.
 - Email delivery is disabled (logged) unless Resend is configured; production should configure it
   so verification and invitations are delivered.
 - Authentication is email + password with server sessions. MFA/SSO, self-serve data export, and
   account deletion workflows are not implemented yet; complete a privacy review (PIPEDA) before
   onboarding real customer data.
-- Square and Stripe network flows are implemented but were not exercised against live sandbox
-  credentials in this repository; run a sandbox integration pass before production.
+- Square and Stripe network flows are covered by stubbed contract tests but were not exercised
+  against live sandbox credentials in this repository; run the pass in
+  `docs/INTEGRATION-SANDBOX.md` before production.
 - Single-region deployment; uploads are local disk. For horizontal scaling, move uploads to
   object storage and run multiple app replicas behind a shared Postgres. The in-memory rate
   limiter should then move to a shared store.

@@ -1,16 +1,20 @@
 import type { FastifyInstance } from 'fastify';
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  ALBERTA_DEFAULT_POLICY,
   CreatePayrollRunSchema,
   IsoDateSchema,
+  calculateHourlyPay,
   calculatePayrollRun,
   remittanceDueDate,
+  type HourlyPayBreakdown,
 } from '@bossai/shared';
 import { db } from '../db/client';
 import {
   payrollLines,
   payrollRuns,
+  scheduleRules,
   shifts,
   staff,
   taxReminders,
@@ -19,7 +23,7 @@ import {
 import { assertStoreAccess, getStaffProfile, requireAuth, requireRole } from '../auth/context';
 import { Errors, parseInput } from '../lib/errors';
 import { recordAudit } from '../services/audit';
-import { endOfMonth, todayInZone } from '../lib/dates';
+import { addDays, dateInZone, endOfMonth, todayInZone, zonedDateTimeToUtc } from '../lib/dates';
 
 const storeParams = z.object({ storeId: z.uuid() });
 const runParams = z.object({ runId: z.uuid() });
@@ -46,6 +50,9 @@ interface PayrollLineView {
   staffId: string;
   staffName: string;
   hours: number;
+  regularHours: number;
+  overtimeHours: number;
+  overtimePremiumCents: number;
   grossCents: number;
   cppCents: number;
   eiCents: number;
@@ -53,13 +60,6 @@ interface PayrollLineView {
   provincialTaxCents: number;
   netCents: number;
   warnings: string[];
-}
-
-function periodBounds(periodStart: string, periodEnd: string) {
-  return {
-    start: new Date(`${periodStart}T00:00:00.000Z`),
-    end: new Date(`${periodEnd}T23:59:59.999Z`),
-  };
 }
 
 function roundHours(hours: number): number {
@@ -71,20 +71,64 @@ function timeToMinutes(value: string): number {
   return (hours ?? 0) * 60 + (minutes ?? 0);
 }
 
-function shiftDurationHours(start: string, end: string): number {
-  let minutes = timeToMinutes(end) - timeToMinutes(start);
-  if (minutes <= 0) minutes += 24 * 60;
-  return minutes / 60;
+interface StaffDayHours {
+  days: Map<string, number>;
+  total: number;
 }
 
+/**
+ * Split an interval at local midnights so each segment is attributed to the
+ * store's business day (a 22:00–02:00 shift spans two days).
+ */
+function addIntervalHours(
+  days: Map<string, number>,
+  startMs: number,
+  endMs: number,
+  timezone: string,
+): void {
+  let cursor = startMs;
+  for (let guard = 0; cursor < endMs && guard < 64; guard += 1) {
+    const localDate = dateInZone(new Date(cursor), timezone);
+    const nextMidnight = zonedDateTimeToUtc(addDays(localDate, 1), '00:00', timezone).getTime();
+    const segmentEnd = Math.min(endMs, nextMidnight);
+    if (segmentEnd <= cursor) break;
+    days.set(localDate, (days.get(localDate) ?? 0) + (segmentEnd - cursor) / 3_600_000);
+    cursor = segmentEnd;
+  }
+}
+
+function addShiftHours(
+  days: Map<string, number>,
+  date: string,
+  start: string,
+  end: string,
+): void {
+  const startMinutes = timeToMinutes(start);
+  const endMinutes = timeToMinutes(end);
+  if (endMinutes > startMinutes) {
+    days.set(date, (days.get(date) ?? 0) + (endMinutes - startMinutes) / 60);
+    return;
+  }
+  // Overnight shift: part before midnight on `date`, part after on the next day.
+  days.set(date, (days.get(date) ?? 0) + (24 * 60 - startMinutes) / 60);
+  const nextDate = addDays(date, 1);
+  days.set(nextDate, (days.get(nextDate) ?? 0) + endMinutes / 60);
+}
+
+/**
+ * Collect hours per staff member and local business day. Time entries win over
+ * published shifts; shifts are only a fallback for staff without time entries.
+ * Days outside the pay period are discarded.
+ */
 async function collectHours(
   organizationId: string,
   storeId: string,
   periodStart: string,
   periodEnd: string,
-): Promise<Map<string, number>> {
-  const bounds = periodBounds(periodStart, periodEnd);
-  const hours = new Map<string, number>();
+  timezone: string,
+): Promise<Map<string, StaffDayHours>> {
+  const windowStart = zonedDateTimeToUtc(periodStart, '00:00', timezone);
+  const windowEnd = zonedDateTimeToUtc(addDays(periodEnd, 1), '00:00', timezone);
 
   const entries = await db
     .select({
@@ -97,23 +141,30 @@ async function collectHours(
       and(
         eq(timeEntries.organizationId, organizationId),
         eq(timeEntries.storeId, storeId),
-        gte(timeEntries.clockInAt, bounds.start),
-        lte(timeEntries.clockInAt, bounds.end),
-        isNotNull(timeEntries.clockOutAt),
+        lt(timeEntries.clockInAt, windowEnd),
+        gt(timeEntries.clockOutAt, windowStart),
       ),
     );
 
+  const result = new Map<string, StaffDayHours>();
   for (const entry of entries) {
     if (!entry.clockOutAt) continue;
-    const duration = (entry.clockOutAt.getTime() - entry.clockInAt.getTime()) / 3_600_000;
-    if (duration <= 0) continue;
-    hours.set(entry.staffId, (hours.get(entry.staffId) ?? 0) + duration);
+    const start = Math.max(entry.clockInAt.getTime(), windowStart.getTime());
+    const end = Math.min(entry.clockOutAt.getTime(), windowEnd.getTime());
+    if (end <= start) continue;
+    let staffHours = result.get(entry.staffId);
+    if (!staffHours) {
+      staffHours = { days: new Map(), total: 0 };
+      result.set(entry.staffId, staffHours);
+    }
+    addIntervalHours(staffHours.days, start, end, timezone);
   }
 
   // Fallback for staff without time entries: published shifts in the period.
   const publishedShifts = await db
     .select({
       staffId: shifts.staffId,
+      date: shifts.date,
       startTime: shifts.startTime,
       endTime: shifts.endTime,
     })
@@ -128,20 +179,31 @@ async function collectHours(
       ),
     );
 
-  const shiftHours = new Map<string, number>();
+  const staffWithTimeEntries = new Set(result.keys());
   for (const shift of publishedShifts) {
-    if (hours.has(shift.staffId)) continue;
-    const duration = shiftDurationHours(shift.startTime, shift.endTime);
-    shiftHours.set(shift.staffId, (shiftHours.get(shift.staffId) ?? 0) + duration);
-  }
-  for (const [staffId, duration] of shiftHours) {
-    if (!hours.has(staffId)) hours.set(staffId, duration);
+    if (staffWithTimeEntries.has(shift.staffId)) continue;
+    let staffHours = result.get(shift.staffId);
+    if (!staffHours) {
+      staffHours = { days: new Map(), total: 0 };
+      result.set(shift.staffId, staffHours);
+    }
+    addShiftHours(staffHours.days, shift.date, shift.startTime, shift.endTime);
   }
 
-  for (const [staffId, duration] of hours) {
-    hours.set(staffId, roundHours(duration));
+  for (const staffHours of result.values()) {
+    let total = 0;
+    for (const [date, hours] of staffHours.days) {
+      if (date < periodStart || date > periodEnd || hours <= 0) {
+        staffHours.days.delete(date);
+        continue;
+      }
+      staffHours.days.set(date, roundHours(hours));
+      total += hours;
+    }
+    staffHours.total = roundHours(total);
   }
-  return hours;
+
+  return result;
 }
 
 interface YtdTotals {
@@ -187,6 +249,9 @@ async function fetchLines(runId: string, staffFilterId?: string): Promise<Payrol
       staffId: payrollLines.staffId,
       staffName: staff.name,
       hours: payrollLines.hours,
+      regularHours: payrollLines.regularHours,
+      overtimeHours: payrollLines.overtimeHours,
+      overtimePremiumCents: payrollLines.overtimePremiumCents,
       grossCents: payrollLines.grossCents,
       cppCents: payrollLines.cppCents,
       eiCents: payrollLines.eiCents,
@@ -237,7 +302,7 @@ export async function registerPayrollRoutes(app: FastifyInstance): Promise<void>
   app.post('/stores/:storeId/payroll/runs', async (request, reply) => {
     const auth = requireRole(request, ['owner', 'manager']);
     const { storeId } = parseInput(storeParams, request.params);
-    assertStoreAccess(auth, storeId);
+    const store = assertStoreAccess(auth, storeId);
     const input = parseInput(CreatePayrollRunSchema.omit({ storeId: true }), request.body);
 
     if (input.periodStart > input.periodEnd) {
@@ -271,6 +336,7 @@ export async function registerPayrollRoutes(app: FastifyInstance): Promise<void>
       storeId,
       input.periodStart,
       input.periodEnd,
+      store.timezone,
     );
     if (hoursByStaff.size === 0) {
       throw Errors.badRequest('该工资周期内没有可计算的工时记录');
@@ -295,16 +361,34 @@ export async function registerPayrollRoutes(app: FastifyInstance): Promise<void>
       throw Errors.badRequest('该工资周期内没有在职员工的工时记录');
     }
 
+    const [rules] = await db
+      .select()
+      .from(scheduleRules)
+      .where(eq(scheduleRules.storeId, storeId))
+      .limit(1);
+    const overtimePolicy = {
+      dailyOvertimeHours: rules?.dailyOvertimeHours ?? ALBERTA_DEFAULT_POLICY.dailyOvertimeHours,
+      weeklyOvertimeHours: rules?.weeklyOvertimeHours ?? ALBERTA_DEFAULT_POLICY.weeklyOvertimeHours,
+      multiplier: 1.5,
+    };
+
     const ytdByStaff = await loadYtdTotals(auth.activeOrg.organizationId, input.taxYear);
+    const payByStaff = new Map<string, HourlyPayBreakdown>();
 
     const calculation = calculatePayrollRun({
       taxYear: input.taxYear,
       payPeriodsPerYear: input.payPeriodsPerYear,
       lines: payrollStaff.map(({ staff: member, hours }) => {
         const ytd = ytdByStaff.get(member.id);
+        const pay = calculateHourlyPay(
+          [...hours.days.entries()].map(([date, dayHours]) => ({ date, hours: dayHours })),
+          member.hourlyWageCents,
+          overtimePolicy,
+        );
+        payByStaff.set(member.id, pay);
         return {
           staffId: member.id,
-          grossCents: Math.round(hours * member.hourlyWageCents),
+          grossCents: pay.grossCents,
           ytdGrossCents: ytd?.grossCents ?? 0,
           ytdCppCents: ytd?.cppCents ?? 0,
           ytdEiCents: ytd?.eiCents ?? 0,
@@ -334,18 +418,24 @@ export async function registerPayrollRoutes(app: FastifyInstance): Promise<void>
       if (!created) throw new Error('Failed to create payroll run');
 
       await tx.insert(payrollLines).values(
-        calculation.lines.map((line) => ({
-          payrollRunId: created.id,
-          staffId: line.staffId,
-          hours: hoursByStaff.get(line.staffId) ?? 0,
-          grossCents: line.grossCents,
-          cppCents: line.cppCents,
-          eiCents: line.eiCents,
-          federalTaxCents: line.federalTaxCents,
-          provincialTaxCents: line.provincialTaxCents,
-          netCents: line.netCents,
-          warnings: line.warnings,
-        })),
+        calculation.lines.map((line) => {
+          const pay = payByStaff.get(line.staffId);
+          return {
+            payrollRunId: created.id,
+            staffId: line.staffId,
+            hours: pay?.totalHours ?? hoursByStaff.get(line.staffId)?.total ?? 0,
+            regularHours: pay?.regularHours ?? 0,
+            overtimeHours: pay?.overtimeHours ?? 0,
+            overtimePremiumCents: pay?.overtimePremiumCents ?? 0,
+            grossCents: line.grossCents,
+            cppCents: line.cppCents,
+            eiCents: line.eiCents,
+            federalTaxCents: line.federalTaxCents,
+            provincialTaxCents: line.provincialTaxCents,
+            netCents: line.netCents,
+            warnings: [...(pay?.warnings ?? []), ...line.warnings],
+          };
+        }),
       );
 
       return created;

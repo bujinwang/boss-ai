@@ -182,7 +182,7 @@ function weeklyHoursFor(
     .reduce((total, s) => total + shiftHours(s.start, s.end), 0);
 }
 
-function mondayOf(date: string): string {
+export function mondayOf(date: string): string {
   const weekdayIndex = WEEKDAYS.indexOf(weekdayFromIso(date));
   const [y, m, d] = date.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d - weekdayIndex));
