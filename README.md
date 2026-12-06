@@ -109,7 +109,8 @@ The API suite needs a Postgres database. It uses `TEST_DATABASE_URL` (default
 `postgres://localhost:5432/bossai_test`) and runs migrations automatically. Tests cover tenant
 isolation, RBAC, CSRF, auth flows, scheduling conflicts, procurement receiving, reconciliation,
 payroll and overtime, store-timezone date attribution, Square payment sync (pagination, local-day
-windows, failure state), files, webhooks, and AI proposal execution.
+windows, failure state), data export and account/organization deletion, files, webhooks, and AI
+proposal execution.
 
 CI (GitHub Actions) starts Postgres 16, then runs typecheck, tests, and build.
 
@@ -179,6 +180,11 @@ connector can be added without changing the product surface.
   A vision-based extraction endpoint can be layered onto the existing `files` table.
 - **Accounting**: cost/margin uses recorded sales, expenses, and payroll runs. Missing labor or
   expense data is surfaced as an alert rather than being estimated silently.
+- **Privacy**: owners and staff can self-serve export their data and delete an account; owners
+  can delete the organization, which cancels Stripe and removes uploaded files. Payroll, tax, and
+  employment records are retained as required by law and detached from the deleted login. See
+  [`docs/PRIVACY.md`](docs/PRIVACY.md) for the data inventory, retention schedule, subprocessors,
+  and the open items that require legal review before production.
 
 ## Repository layout
 
@@ -213,9 +219,10 @@ apps/api/drizzle   generated SQL migrations (committed) + Drizzle journal
   Confirm the result with an accountant before remitting.
 - Email delivery is disabled (logged) unless Resend is configured; production should configure it
   so verification and invitations are delivered.
-- Authentication is email + password with server sessions. MFA/SSO, self-serve data export, and
-  account deletion workflows are not implemented yet; complete a privacy review (PIPEDA) before
-  onboarding real customer data.
+- Authentication is email + password with server sessions. Self-serve data export and
+  account/organization deletion are implemented. MFA/SSO are not. A privacy review against
+  PIPEDA/Alberta PIPA is still required before onboarding real customer data, and self-serve
+  deletion does not purge existing backups — see `docs/PRIVACY.md`.
 - Square and Stripe network flows are covered by stubbed contract tests but were not exercised
   against live sandbox credentials in this repository; run the pass in
   `docs/INTEGRATION-SANDBOX.md` before production.

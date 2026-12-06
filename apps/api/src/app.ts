@@ -27,6 +27,7 @@ import { registerIntegrationRoutes } from './modules/integrations';
 import { registerBillingRoutes } from './modules/billing';
 import { registerFileRoutes } from './modules/files';
 import { registerAssistantRoutes } from './modules/assistant';
+import { registerPrivacyRoutes } from './modules/privacy';
 import { config } from './config';
 import { pool } from './db/client';
 import { AppError } from './lib/errors';
@@ -193,6 +194,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(registerBillingRoutes, { prefix: '/api/v1' });
   await app.register(registerFileRoutes, { prefix: '/api/v1' });
   await app.register(registerAssistantRoutes, { prefix: '/api/v1' });
+  await app.register(registerPrivacyRoutes, { prefix: '/api/v1' });
 
   const webDist = path.join(config.repoRoot, 'apps/web/dist');
   if (existsSync(webDist)) {

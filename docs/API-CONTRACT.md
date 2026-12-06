@@ -116,6 +116,13 @@ Base URL: `/api/v1`. All responses are JSON. Errors use:
 - `GET /stores/:storeId/tax/summary?year&month` → `{ remittances: [{ type, dueDate, amountCents, status }], gst: { amountCents, dueDate } | null }` derived from payroll runs + reminders.
 - `POST /stores/:storeId/tax/reminders` — owner. `{ type, dueDate, amountCents }` → `{ reminder }`.
 
+## Privacy — `modules/privacy.ts` → `registerPrivacyRoutes`
+
+- `GET /me/export` — any authenticated user. JSON attachment (`bossai-account-export.json`) with account, memberships, staff profiles, shifts, time entries, swaps, payroll lines, chat, AI threads/messages, notifications, and own audit logs. Excludes password hashes, sessions, tokens, and file binaries. Rate-limited.
+- `GET /organization/export` — owner only. JSON attachment (`bossai-organization-export.json`) with all organization-scoped business tables, member identities, file metadata, and sanitized integration metadata (no tokens). Rate-limited.
+- `DELETE /me` — any authenticated user. Body `{ password, confirmation: "DELETE" }`. Deletes the login, sessions, memberships, AI threads, and notifications; sets `staff.user_id = null` so payroll/employment records remain. 409 while the caller is the sole owner of an organization.
+- `DELETE /organization` — owner only. Body `{ password, confirmation: <exact organization name> }`. Cancels the Stripe subscription (502 if cancellation fails), deletes the organization and cascading data, removes uploaded file blobs, revokes the current session, and writes a non-org deletion audit row. → `{ ok: true }`.
+
 ## Files / integrations / billing
 
 - `POST /files` — multipart `file` (+ optional `storeId`). Store under `var/uploads/<orgId>/<uuid>`; insert `files`. → `{ file: UploadedFile }` 201.

@@ -1,17 +1,18 @@
 import { useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CreditCard, Plug, Store, UserRound, Users } from 'lucide-react';
+import { CreditCard, Plug, ShieldCheck, Store, UserRound, Users } from 'lucide-react';
 import { useSession } from '../../auth/session';
 import { useActiveMembership, useAppStore } from '../../store/appStore';
 import { EmptyState, PageHeader, Spinner, cls } from '../../components/ui';
 import { BillingTab } from './BillingTab';
+import { DataPrivacyTab } from './DataPrivacyTab';
 import { IntegrationsTab } from './IntegrationsTab';
 import { ProfileTab } from './ProfileTab';
 import { StoresTab } from './StoresTab';
 import { TeamTab } from './TeamTab';
 import { ROLE_LABELS, SQUARE_OAUTH_ERRORS } from './shared';
 
-type SettingsTab = 'profile' | 'team' | 'stores' | 'integrations' | 'billing';
+type SettingsTab = 'profile' | 'team' | 'stores' | 'integrations' | 'billing' | 'privacy';
 
 const TABS: { value: SettingsTab; label: string; icon: typeof UserRound }[] = [
   { value: 'profile', label: '个人', icon: UserRound },
@@ -19,6 +20,7 @@ const TABS: { value: SettingsTab; label: string; icon: typeof UserRound }[] = [
   { value: 'stores', label: '门店', icon: Store },
   { value: 'integrations', label: '集成', icon: Plug },
   { value: 'billing', label: '订阅', icon: CreditCard },
+  { value: 'privacy', label: '数据', icon: ShieldCheck },
 ];
 
 function isSettingsTab(value: string | null): value is SettingsTab {
@@ -27,7 +29,8 @@ function isSettingsTab(value: string | null): value is SettingsTab {
     value === 'team' ||
     value === 'stores' ||
     value === 'integrations' ||
-    value === 'billing'
+    value === 'billing' ||
+    value === 'privacy'
   );
 }
 
@@ -146,6 +149,9 @@ export function SettingsPage() {
           <IntegrationsTab membership={membership} />
         ) : null}
         {activeTab === 'billing' ? <BillingTab membership={membership} /> : null}
+        {activeTab === 'privacy' ? (
+          <DataPrivacyTab session={session} membership={membership} />
+        ) : null}
       </div>
     </div>
   );

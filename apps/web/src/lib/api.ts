@@ -67,6 +67,36 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   return (await response.json()) as T;
 }
 
+/**
+ * Download an authenticated attachment (JSON export). Mirrors `api()` headers,
+ * then hands the blob to the browser's download flow.
+ */
+export async function apiDownload(path: string, filename: string): Promise<void> {
+  const state = useAppStore.getState();
+  const headers = new Headers({ 'x-requested-with': 'XMLHttpRequest' });
+  if (!path.startsWith('/auth/')) {
+    if (state.activeOrgId) headers.set('x-org-id', state.activeOrgId);
+    if (state.activeStoreId) headers.set('x-store-id', state.activeStoreId);
+  }
+
+  const response = await fetch(`${BASE}${path}`, { credentials: 'include', headers });
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('bossai:unauthorized'));
+    throw await safeError(response);
+  }
+  if (!response.ok) throw await safeError(response);
+
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 async function safeError(response: Response): Promise<ApiError> {
   try {
     const body = (await response.json()) as {
